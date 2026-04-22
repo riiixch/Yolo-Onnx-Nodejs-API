@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="th">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Object Detection</title>
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            background-color: #f4f6f9;
+            font-family: 'Kanit', sans-serif;
+            color: #333;
+        }
+
+        /* Header Styling */
+        .header-bg {
+            background: linear-gradient(135deg, #7F00FF, #E100FF);
+            color: white;
+            padding: 3.5rem 0;
+            margin-bottom: 3rem;
+            box-shadow: 0 4px 15px rgba(127, 0, 255, 0.2);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .header-bg::after {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: url('data:image/svg+xml;utf8,<svg width="100" height="100" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="40" stroke="rgba(255,255,255,0.1)" stroke-width="2" fill="none"/></svg>') repeat;
+            opacity: 0.5;
+            pointer-events: none;
+        }
+
+        /* Card Styling */
+        .card {
+            border: none;
+            border-radius: 16px;
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.05);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+            background: #ffffff;
+        }
+
+        .card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 12px 40px rgba(111, 66, 193, 0.1);
+        }
+
+        .card-header-title {
+            color: #6f42c1;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        /* Button Styling */
+        .btn-purple {
+            background: linear-gradient(135deg, #6f42c1, #8540f5);
+            color: white;
+            font-weight: 500;
+            border: none;
+            border-radius: 8px;
+            padding: 0.8rem;
+            transition: all 0.3s ease;
+        }
+
+        .btn-purple:hover:not(:disabled) {
+            background: linear-gradient(135deg, #593196, #6f42c1);
+            color: white;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(111, 66, 193, 0.3);
+        }
+
+        .btn-purple:disabled {
+            background: #bda8e6;
+            cursor: not-allowed;
+        }
+
+        .btn-outline-custom {
+            color: #6f42c1;
+            border: 2px solid #6f42c1;
+            font-weight: 500;
+            border-radius: 8px;
+            padding: 0.6rem 1.5rem;
+            transition: all 0.3s ease;
+        }
+
+        .btn-outline-custom:hover {
+            background-color: #6f42c1;
+            color: white;
+        }
+
+        /* Image Box Styling */
+        .image-box {
+            width: 100%;
+            min-height: 250px;
+            border: 2px dashed #d1c4e9;
+            border-radius: 12px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background-color: #faf8ff;
+            overflow: hidden;
+            position: relative;
+            transition: all 0.3s ease;
+            padding: 1rem;
+        }
+
+        .image-box:hover {
+            border-color: #8540f5;
+            background-color: #f5f0ff;
+        }
+
+        @media (min-width: 992px) {
+            .image-box.result-box {
+                min-height: 400px;
+            }
+        }
+
+        .image-box img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            display: none;
+            border-radius: 8px;
+            z-index: 2;
+        }
+
+        .placeholder-text {
+            color: #8d97ad;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            z-index: 1;
+        }
+
+        .placeholder-text i {
+            font-size: 2.5rem;
+            color: #cecece;
+            transition: color 0.3s ease;
+        }
+
+        .image-box:hover .placeholder-text i {
+            color: #a78bfa;
+        }
+
+        /* Loading Overlay with Glassmorphism */
+        #loadingOverlay {
+            display: none;
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(255, 255, 255, 0.7);
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
+            z-index: 10;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            border-radius: 12px;
+        }
+
+        /* File Input Styling */
+        .form-control-lg {
+            border-radius: 8px;
+            border: 1px solid #ced4da;
+        }
+
+        .form-control-lg:focus {
+            border-color: #8540f5;
+            box-shadow: 0 0 0 0.25rem rgba(111, 66, 193, 0.25);
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="header-bg text-center">
+        <div class="container position-relative" style="z-index: 1;">
+            <h1 class="fw-bold display-5"><i class="bi bi-bounding-box-circles me-2"></i> YOLO Object Detection</h1>
+            <p class="mb-0 fs-5 fw-light text-white-50">อัปโหลดรูปภาพเพื่อตรวจจับวัตถุด้วย AI อย่างแม่นยำ</p>
+        </div>
+    </div>
+
+    <div class="container mb-5">
+        <div class="row justify-content-center g-4">
+
+            <div class="col-lg-5">
+                <div class="card p-4 h-100">
+                    <h4 class="card-header-title mb-4">
+                        <i class="bi bi-cloud-arrow-up fs-3"></i> 1. อัปโหลดรูปภาพ
+                    </h4>
+
+                    <form id="uploadForm">
+                        <div class="mb-4">
+                            <input class="form-control form-control-lg" type="file" id="imageInput"
+                                accept="image/jpeg, image/png, image/webp" required>
+                        </div>
+                        <button type="submit" class="btn btn-purple w-100 fs-5" id="submitBtn" disabled>
+                            <span class="spinner-border spinner-border-sm d-none me-2" id="btnSpinner" role="status"
+                                aria-hidden="true"></span>
+                            <i class="bi bi-cpu" id="btnIcon"></i> <span id="btnText">เริ่มประมวลผล</span>
+                        </button>
+                    </form>
+
+                    <div class="mt-4 text-center">
+                        <p class="text-muted small mb-2 fw-medium">ภาพตัวอย่างก่อนส่ง (Original)</p>
+                        <div class="image-box">
+                            <div class="placeholder-text" id="previewPlaceholder">
+                                <i class="bi bi-image"></i>
+                                <span>ยังไม่ได้เลือกรูปภาพ</span>
+                            </div>
+                            <img id="previewImage" alt="Preview">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-lg-7">
+                <div class="card p-4 h-100">
+                    <h4 class="card-header-title mb-4">
+                        <i class="bi bi-check2-square fs-3"></i> 2. ผลลัพธ์ (Result)
+                    </h4>
+
+                    <div class="text-center h-100 d-flex flex-column">
+                        <p class="text-muted small mb-2 fw-medium">ภาพที่ถูกวาด Bounding Box แล้ว</p>
+
+                        <div class="image-box result-box flex-grow-1">
+                            <div id="loadingOverlay">
+                                <div class="spinner-border" style="color: #6f42c1; width: 3rem; height: 3rem;"
+                                    role="status"></div>
+                                <p class="mt-3 fw-bold fs-5" style="color: #6f42c1;">กำลังให้ AI วิเคราะห์รูปภาพ...</p>
+                            </div>
+
+                            <div class="placeholder-text" id="resultPlaceholder">
+                                <i class="bi bi-stars"></i>
+                                <span>ผลลัพธ์จะแสดงที่นี่</span>
+                            </div>
+                            <img id="resultImage" alt="Detection Result">
+                        </div>
+
+                        <div class="mt-4">
+                            <a id="downloadBtn" class="btn btn-outline-custom d-none" download="detected_result.png">
+                                <i class="bi bi-download me-2"></i> บันทึกรูปภาพผลลัพธ์
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+
+    <script>
+        $(document).ready(function () {
+
+            // 1. เมื่อผู้ใช้เลือกไฟล์รูปภาพ ให้แสดงภาพตัวอย่าง
+            $('#imageInput').on('change', function (e) {
+                const file = e.target.files[0];
+                if (file) {
+                    const reader = new FileReader();
+                    reader.onload = function (e) {
+                        $('#previewImage').attr('src', e.target.result).show();
+                        $('#previewPlaceholder').hide();
+                        $('#submitBtn').prop('disabled', false); // เปิดให้กดปุ่มได้
+
+                        // เคลียร์ผลลัพธ์เก่า (ถ้ามี)
+                        $('#resultImage').hide().attr('src', '');
+                        $('#resultPlaceholder').show();
+                        $('#downloadBtn').addClass('d-none');
+                    }
+                    reader.readAsDataURL(file);
+                } else {
+                    $('#submitBtn').prop('disabled', true);
+                    $('#previewImage').hide().attr('src', '');
+                    $('#previewPlaceholder').show();
+                }
+            });
+
+            // 2. เมื่อกด Submit Form ส่งรูปไปที่ API
+            $('#uploadForm').on('submit', function (e) {
+                e.preventDefault();
+
+                const fileInput = $('#imageInput')[0].files[0];
+                if (!fileInput) return;
+
+                // เตรียมข้อมูลแบบ multipart/form-data
+                const formData = new FormData();
+                formData.append('image', fileInput);
+
+                // เปลี่ยนสถานะ UI เป็นกำลังโหลด
+                $('#submitBtn').prop('disabled', true);
+                $('#btnSpinner').removeClass('d-none');
+                $('#btnIcon').addClass('d-none'); // ซ่อนไอคอนเดิมตอนโหลด
+                $('#btnText').text(' กำลังประมวลผล...');
+                $('#loadingOverlay').css('display', 'flex');
+                $('#resultImage').hide();
+                $('#resultPlaceholder').hide();
+                $('#downloadBtn').addClass('d-none');
+
+                // ยิง AJAX ไปที่ Node.js API
+                $.ajax({
+                    url: 'http://localhost:3000/api/detect-image', // เปลี่ยน URL ตามพอร์ตที่คุณรันจริง
+                    type: 'POST',
+                    data: formData,
+                    processData: false, // บังคับไม่ให้ jQuery แปลง FormData เป็น String
+                    contentType: false, // บังคับไม่ให้ jQuery ตั้ง Header (Browser จะตั้งให้อัตโนมัติ)
+                    xhrFields: {
+                        responseType: 'blob' // สำคัญมาก! บอกว่าเราคาดหวังผลลัพธ์เป็นไฟล์ Binary (รูปภาพ)
+                    },
+                    success: function (blob) {
+                        // สร้าง URL จาก Blob ชั่วคราวเพื่อนำไปแสดงบน tag <img>
+                        const objectURL = URL.createObjectURL(blob);
+
+                        $('#resultImage').attr('src', objectURL).fadeIn(400);
+
+                        // ตั้งค่าปุ่มดาวน์โหลด
+                        $('#downloadBtn').attr('href', objectURL).removeClass('d-none');
+                    },
+                    error: function (xhr, status, error) {
+                        alert('เกิดข้อผิดพลาดในการเชื่อมต่อกับ API โปรดเช็คว่ารัน Server อยู่หรือไม่');
+                        $('#resultPlaceholder').show();
+                        console.error(error);
+                    },
+                    complete: function () {
+                        // คืนสถานะปุ่มกลับมาเป็นปกติ
+                        $('#submitBtn').prop('disabled', false);
+                        $('#btnSpinner').addClass('d-none');
+                        $('#btnIcon').removeClass('d-none');
+                        $('#btnText').text('เริ่มประมวลผล');
+                        $('#loadingOverlay').hide();
+                    }
+                });
+            });
+        });
+    </script>
+</body>
+
+</html>
