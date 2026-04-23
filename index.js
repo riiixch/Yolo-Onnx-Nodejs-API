@@ -2,17 +2,27 @@ const express = require('express');
 const multer = require('multer');
 const ort = require('onnxruntime-node');
 const sharp = require('sharp');
+const cors = require('cors');
 
 const config = require('./config');
 
 const app = express();
+app.use(cors());
 
-// ใช้ MemoryStorage เพื่อเก็บไฟล์รูปภาพที่อัปโหลดไว้ใน RAM (ทำงานเร็วกว่าเซฟลงดิสก์)
+/**
+ * 1. การจัดการไฟล์ที่อัปโหลด
+ * ใช้ MemoryStorage เพื่อเก็บไฟล์รูปภาพไว้ใน RAM ชั่วคราว (Buffer) 
+ * เพื่อความรวดเร็วในการประมวลผลโดยไม่ต้องเขียนลง Hard Drive
+ */
 const upload = multer({ storage: multer.memoryStorage() });
 
 let session;
 
-// ฟังก์ชันโหลดโมเดลไว้ล่วงหน้า (เพื่อไม่ให้เสียเวลาโหลดใหม่ทุกครั้งที่ยิง API)
+/**
+ * 2. ฟังก์ชันโหลดโมเดล (Initialization)
+ * โหลดโมเดล .onnx เข้าไปใน Memory ตั้งแต่เริ่มรันโปรแกรม
+ * เพื่อให้พร้อมประมวลผลทันทีที่ได้รับ Request และไม่ต้องโหลดใหม่ทุกครั้ง
+ */
 async function initModel() {
     try {
         console.log("กำลังโหลดโมเดล...");
@@ -24,7 +34,12 @@ async function initModel() {
 }
 initModel();
 
-// ฟังก์ชันคำนวณพื้นที่ซ้อนทับ (IoU)
+/**
+ * 3. ฟังก์ชันคำนวณ IoU (Intersection over Union)
+ * ใช้สำหรับเปรียบเทียบพื้นที่ทับซ้อนของกล่อง 2 ใบ 
+ * ผลลัพธ์ 0.0 (ไม่ทับกันเลย) ถึง 1.0 (ทับกันสนิท)
+ * ใช้ในกระบวนการ Non-Maximum Suppression (NMS) เพื่อลดกล่องที่ซ้อนกัน
+ */
 function computeIoU(box1, box2) {
     const x1 = Math.max(box1[0], box2[0]);
     const y1 = Math.max(box1[1], box2[1]);
@@ -38,22 +53,21 @@ function computeIoU(box1, box2) {
     return intersection / (area1 + area2 - intersection);
 }
 
-const cors = require('cors');
-app.use(cors());
-
-// ----------------------------------------------------
-// API Endpoint: รับรูปภาพ -> ประมวลผล -> คืนค่ารูปภาพ
-// ----------------------------------------------------
+/**
+ * 4. API Endpoint สำหรับตรวจจับวัตถุ
+ * รับรูปภาพผ่านฟิลด์ "image" ด้วย Method POST
+ */
 app.post('/api/detect-image', upload.single('image'), async (req, res) => {
     try {
-        // เช็คว่ามีไฟล์แนบมาหรือไม่
+        // ตรวจสอบว่ามีไฟล์แนบมาหรือไม่
         if (!req.file) {
             return res.status(400).json({ error: 'กรุณาแนบไฟล์รูปภาพมาในฟิลด์ "image"' });
         }
 
-        const inputBuffer = req.file.buffer; // ข้อมูลรูปภาพต้นฉบับในหน่วยความจำ
+        const inputBuffer = req.file.buffer;
 
-        // 1. อ่านขนาดภาพต้นฉบับ
+        // --- ขั้นตอนที่ 1: เตรียมข้อมูลรูปภาพ ---
+        // อ่านขนาดรูปภาพต้นฉบับเพื่อใช้คำนวณอัตราส่วน (Scaling) ในภายหลัง
         const metadata = await sharp(inputBuffer).metadata();
         const origWidth = metadata.width;
         const origHeight = metadata.height;
@@ -63,35 +77,38 @@ app.post('/api/detect-image', upload.single('image'), async (req, res) => {
         const scaleX = origWidth / modelWidth;
         const scaleY = origHeight / modelHeight;
 
-        // 2. เตรียมรูปภาพเข้าโมเดล
+        // ปรับขนาดภาพให้เท่ากับที่โมเดลต้องการ (เช่น 640x640), ลบ Alpha channel, และดึงข้อมูลดิบ (RGB)
         const { data } = await sharp(inputBuffer)
             .resize(modelWidth, modelHeight, { fit: 'fill' })
             .removeAlpha()
             .raw()
             .toBuffer({ resolveWithObject: true });
 
+        // Normalization: แปลงค่าสีจาก 0-255 เป็น 0.0-1.0 และจัดเรียงเป็นแบบ [1, 3, H, W] (CHW format)
         const float32Data = new Float32Array(3 * modelWidth * modelHeight);
         for (let i = 0; i < modelWidth * modelHeight; i++) {
-            float32Data[i] = data[i * 3] / 255.0;
-            float32Data[i + modelWidth * modelHeight] = data[i * 3 + 1] / 255.0;
-            float32Data[i + 2 * modelWidth * modelHeight] = data[i * 3 + 2] / 255.0;
+            float32Data[i] = data[i * 3] / 255.0;                         // R
+            float32Data[i + modelWidth * modelHeight] = data[i * 3 + 1] / 255.0;     // G
+            float32Data[i + 2 * modelWidth * modelHeight] = data[i * 3 + 2] / 255.0; // B
         }
 
+        // สร้าง Tensor สำหรับป้อนเข้าโมเดล
         const tensor = new ort.Tensor('float32', float32Data, [1, 3, modelHeight, modelWidth]);
 
-        // 3. รันโมเดล (Inference)
+        // --- ขั้นตอนที่ 2: รันโมเดล (Inference) ---
         const results = await session.run({ images: tensor });
-        const output = results['output0'].data;
+        const output = results['output0'].data; // ข้อมูลดิบจากโมเดล (Bounding boxes + Class Scores)
 
         const numClasses = config.CLASSES.length;
-        const numAnchors = 8400;
+        const numAnchors = 8400; // จำนวนกล่องที่เป็นไปได้ทั้งหมดที่ YOLOv8 ส่งออกมา
         let boxes = [];
 
-        // 4. ประมวลผลผลลัพธ์
+        // --- ขั้นตอนที่ 3: กรองผลลัพธ์เบื้องต้น ---
         for (let i = 0; i < numAnchors; i++) {
             let maxClassScore = 0;
             let classId = -1;
 
+            // ค้นหา Class ที่มีคะแนนสูงสุดสำหรับกล่องที่ i
             for (let c = 0; c < numClasses; c++) {
                 const score = output[(4 + c) * numAnchors + i];
                 if (score > maxClassScore) {
@@ -100,12 +117,14 @@ app.post('/api/detect-image', upload.single('image'), async (req, res) => {
                 }
             }
 
+            // ถ้าคะแนนสูงกว่าเกณฑ์ที่ตั้งไว้ ให้บันทึกตำแหน่งกล่อง
             if (maxClassScore > config.CONFIDENCE_THRESHOLD) {
-                const cx = output[0 * numAnchors + i];
-                const cy = output[1 * numAnchors + i];
-                const w = output[2 * numAnchors + i];
-                const h = output[3 * numAnchors + i];
+                const cx = output[0 * numAnchors + i]; // Center X
+                const cy = output[1 * numAnchors + i]; // Center Y
+                const w = output[2 * numAnchors + i];  // Width
+                const h = output[3 * numAnchors + i];  // Height
 
+                // แปลงพิกัดจากขนาดโมเดล (640) กลับไปเป็นขนาดภาพต้นฉบับ
                 const x1 = (cx - w / 2) * scaleX;
                 const y1 = (cy - h / 2) * scaleY;
                 const x2 = (cx + w / 2) * scaleX;
@@ -115,18 +134,20 @@ app.post('/api/detect-image', upload.single('image'), async (req, res) => {
             }
         }
 
-        // ทำ NMS
+        // --- ขั้นตอนที่ 4: Non-Maximum Suppression (NMS) ---
+        // เรียงลำดับกล่องตามคะแนนจากมากไปน้อย และตัดกล่องที่ซ้อนกันมากเกินไปทิ้ง
         boxes.sort((a, b) => b.score - a.score);
         const finalBoxes = [];
         while (boxes.length > 0) {
             const current = boxes.shift();
             finalBoxes.push(current);
+            // กรองเอากล่องที่มีค่า IoU สูง (ทับซ้อนกันมาก) ออกไป
             boxes = boxes.filter(b => computeIoU(current.box, b.box) < config.IOU_THRESHOLD);
         }
 
-        // 5. วาดกล่องลงบนภาพ
+        // --- ขั้นตอนที่ 5: การวาดกราฟิกทับลงบนภาพ (Visualizing) ---
         let svgElements = '';
-        const fontSize = Math.max(16, Math.floor(origWidth * 0.02));
+        const fontSize = Math.max(16, Math.floor(origWidth * 0.02)); // ขนาดฟอนต์แปรผันตามขนาดภาพ
         const strokeWidth = Math.max(2, Math.floor(origWidth * 0.003));
 
         for (const item of finalBoxes) {
@@ -135,6 +156,7 @@ app.post('/api/detect-image', upload.single('image'), async (req, res) => {
             const boxHeight = Math.max(0, y2 - y1);
             const label = `${config.CLASSES[item.classId] || 'Unknown'} ${(item.score * 100).toFixed(1)}%`;
 
+            // สร้าง SVG Rectangle และ Text สำหรับแต่ละการตรวจจับ
             svgElements += `
                 <rect x="${x1}" y="${y1}" width="${boxWidth}" height="${boxHeight}" 
                       fill="none" stroke="${config.UI.BOX_COLOR}" stroke-width="${strokeWidth}" rx="4"/>
@@ -144,17 +166,18 @@ app.post('/api/detect-image', upload.single('image'), async (req, res) => {
             `;
         }
 
+        // รวม SVG Elements เข้าด้วยกัน
         const svgString = `<svg width="${origWidth}" height="${origHeight}">${svgElements}</svg>`;
 
-        // แปลงภาพที่มีกล่องวาดทับแล้วกลับเป็น Buffer
+        // นำ SVG มาวางทับ (Composite) ลงบนรูปภาพต้นฉบับด้วย Sharp
         const outputImageBuffer = await sharp(inputBuffer)
             .composite([{ input: Buffer.from(svgString), blend: 'over' }])
-            .png() // ระบุให้ส่งออกเป็นฟอร์แมต PNG
+            .png()
             .toBuffer();
 
-        // 6. ส่งรูปภาพกลับไปให้ Client
-        res.set('Content-Type', 'image/png');      // กำหนด Header ให้บอกว่าเป็นไฟล์รูป
-        res.send(outputImageBuffer);               // ส่ง Buffer รูปกลับไปเลย!
+        // --- ขั้นตอนที่ 6: ส่งผลลัพธ์กลับ ---
+        res.set('Content-Type', 'image/png'); // กำหนดประเภทไฟล์ส่งออกเป็น PNG
+        res.send(outputImageBuffer);         // ส่ง Buffer รูปภาพกลับไปยัง Client
 
     } catch (error) {
         console.error("เกิดข้อผิดพลาดใน API:", error);
@@ -162,8 +185,8 @@ app.post('/api/detect-image', upload.single('image'), async (req, res) => {
     }
 });
 
-// รันเซิร์ฟเวอร์
+// รันเซิร์ฟเวอร์ตามพอร์ตที่กำหนดใน config
 const PORT = config.PORT;
 app.listen(PORT, () => {
     console.log(`🚀 Server is running on port ${PORT}`);
-});
+});
